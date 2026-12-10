@@ -739,7 +739,7 @@ class AppDelegate(NSObject):
 
         # Hotkey selector
         hotkey_menu = NSMenu.alloc().init()
-        for key_name in ["alt_r", "alt_l", "ctrl_r", "f5", "f6", "caps_lock", "fn"]:
+        for key_name in ["alt_r", "alt_l", "ctrl_r", "ctrl_l", "f5", "f6", "caps_lock", "fn"]:
             title = "Hold Fn / Globe" if key_name == "fn" else f"Hold {key_name}"
             item = NSMenuItem.alloc().initWithTitle_action_keyEquivalent_(
                 title, "changeHotkey:", ""
@@ -986,7 +986,7 @@ class AppDelegate(NSObject):
             "auto_punctuate", "paused",
         }
         changed = {key: value for key, value in updates.items() if key in allowed}
-        valid_hotkeys = {"fn", "alt_r", "alt_l", "ctrl_r", "f5", "f6", "caps_lock"}
+        valid_hotkeys = {"fn", "alt_r", "alt_l", "ctrl_r", "ctrl_l", "f5", "f6", "caps_lock"}
         valid_models = {"tiny", "base", "small", "medium", "large-v3"}
         if "hotkey" in changed and changed["hotkey"] not in valid_hotkeys:
             raise ValueError("Unsupported shortcut")
