@@ -31,9 +31,6 @@ struct ContentView: View {
     @State private var selectedTab: RootTab = .dictation
     @State private var hermesBusy = false
     @State private var messagePayload: MessageComposePayload?
-    /// Set by "Stop listening"; keeps the window shut until the app next
-    /// leaves the foreground, so Control Center or a banner cannot reopen it.
-    @State private var listeningStoppedByUser = false
     @AppStorage(
         BackgroundDictationState.Keys.foregroundToggleRequest,
         store: BackgroundDictationState.sharedDefaults
@@ -69,8 +66,6 @@ struct ContentView: View {
                 refreshListeningWindow()
                 return
             }
-            // Using the app again after leaving it reopens the window.
-            if newPhase == .background { listeningStoppedByUser = false }
             Task {
                 if !dictation.isKeyboardHandoffSession {
                     await dictation.stopIfNeeded(settings: settings)
@@ -99,10 +94,7 @@ struct ContentView: View {
                 Task { await notes.addReminder(draft) }
             }
         }
-        .onChange(of: settings.listeningWindow) { _, _ in
-            listeningStoppedByUser = false
-            refreshListeningWindow()
-        }
+        .onChange(of: settings.listeningWindow) { _, _ in refreshListeningWindow() }
         .onChange(of: agent.conversationActive) { _, active in
             // The agent configures its own audio session; the two cannot share.
             // Taking it happens synchronously through onWillTakeAudioSession,
@@ -172,8 +164,7 @@ struct ContentView: View {
     private func refreshListeningWindow() {
         guard downloadService.isPrepared,
               AVAudioApplication.shared.recordPermission == .granted,
-              !agent.conversationActive,
-              !listeningStoppedByUser
+              !agent.conversationActive
         else {
             listening.deactivate()
             return
@@ -211,11 +202,16 @@ struct ContentView: View {
                         action: { Task { await dictation.toggleRecording(settings: settings) } }
                     )
 
-                    if listening.isListening && !dictation.isRecording && !dictation.isBusy {
-                        BackgroundListeningCard(expiresAt: listening.expiresAt) {
-                            listeningStoppedByUser = true
-                            listening.deactivate()
-                        }
+                    if downloadService.isPrepared, settings.listeningWindow.isEnabled {
+                        BackgroundListeningCard(
+                            listening: listening,
+                            turnOff: { listening.turnOff() },
+                            turnOn: {
+                                listening.turnOn(duration: settings.listeningWindow)
+                                Task { await dictation.prewarmModel(settings: settings) }
+                            }
+                        )
+                        .disabled(dictation.isRecording || dictation.isBusy || agent.conversationActive)
                     }
 
                     if !downloadService.isPrepared {
@@ -383,6 +379,49 @@ private struct RecordingCard: View {
     private var buttonForegroundColor: Color {
         guard !dictation.isRecording, recordButtonColor.prefersDarkForeground else { return .white }
         return .black
+    }
+}
+
+/// Shows whether the microphone is held open in the background and lets the
+/// user release it. Off stays off until they turn it back on here.
+private struct BackgroundListeningCard: View {
+    let listening: ListeningWindowController
+    let turnOff: () -> Void
+    let turnOn: () -> Void
+
+    var body: some View {
+        HStack(spacing: 14) {
+            Image(systemName: listening.isListening ? "mic.fill" : "mic.slash.fill")
+                .font(.title3)
+                .foregroundStyle(listening.isListening ? .orange : .secondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(listening.isListening ? "Background listening is on" : "Background listening is off")
+                    .font(.subheadline.weight(.semibold))
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            if listening.isListening {
+                Button("Turn Off", role: .destructive, action: turnOff)
+                    .buttonStyle(.bordered)
+            } else {
+                Button("Turn On", action: turnOn)
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding()
+        .background(.background, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var detail: String {
+        if listening.isListening {
+            guard let expiresAt = listening.expiresAt else { return "Microphone stays on until you turn it off." }
+            return "Microphone turns off at \(expiresAt.formatted(date: .omitted, time: .shortened)) if unused."
+        }
+        if let error = listening.lastError { return error }
+        return "Microphone is off. The keyboard can't start a dictation in the background."
     }
 }
 
@@ -665,35 +704,6 @@ private struct KeyboardTipCard: View {
             .background(.background, in: RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(.plain)
-    }
-}
-
-/// The background listening window holds the microphone open between
-/// dictations; this is the way to close it without changing the setting.
-private struct BackgroundListeningCard: View {
-    let expiresAt: Date?
-    let stopAction: () -> Void
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "mic.badge.xmark").font(.title2).foregroundStyle(.orange)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Listening in the background").font(.headline)
-                detail.font(.subheadline).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Stop", role: .destructive, action: stopAction)
-                .buttonStyle(.bordered)
-                .accessibilityLabel("Stop listening")
-                .accessibilityHint("Turns the microphone off until you next open WhisperDict")
-        }
-        .padding()
-        .background(.background, in: RoundedRectangle(cornerRadius: 18))
-    }
-
-    private var detail: Text {
-        guard let expiresAt else { return Text("The mic stays on until you close the app.") }
-        return Text("The mic stays on until \(expiresAt, style: .time) if unused.")
     }
 }
 
